@@ -1,4 +1,4 @@
-/* WAY●MARK city explorer, v1.49.
+/* WAY●MARK city explorer, v1.58.
  * Trip-first city exploration: a map with a compact search, a growing route
  * panel and two sections — "О городе" and "Мои маршруты".
  * Place cards use structured map fields only: no house numbers, no postcodes,
@@ -227,6 +227,8 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   const routeSaveButton = elementById("city-route-save");
   const routeResetButton = elementById("city-route-reset");
   const routeReturnButton = elementById("city-route-return");
+  const mobileSearchToggle = elementById("city-mobile-search-toggle");
+  const mobileRouteToggle = elementById("city-mobile-route-toggle");
 
   const placeDetailsPanel = elementById("city-place-details");
   const placeDetailsTitle = elementById("city-place-details-title");
@@ -262,6 +264,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   let routeStops = [];
   let currentPlace = null;
   let isOpen = false;
+  let mobilePanelMode = "closed";
   let mapViewMode = "2d";
   let selectedPlaceRequestId = 0;
   let lastReverseGeocodeAt = 0;
@@ -271,9 +274,23 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   let reverseGeocodeQueue = Promise.resolve();
 
   function setStatus(message) {
-    const text = String(message || "").trim();
-    statusElement.textContent = text;
-    statusElement.classList.toggle("hidden", !text);
+    statusElement.textContent = message;
+  }
+
+  function setMobilePanelMode(mode, { toggle = false } = {}) {
+    if (document.documentElement.dataset.device !== "mobile") return;
+    const nextMode = toggle && mobilePanelMode === mode ? "closed" : mode;
+    mobilePanelMode = nextMode;
+    root.classList.toggle("mobile-panel-search", nextMode === "search");
+    root.classList.toggle("mobile-panel-route", nextMode === "route");
+    mobileSearchToggle?.classList.toggle("active", nextMode === "search");
+    mobileRouteToggle?.classList.toggle("active", nextMode === "route");
+    mobileSearchToggle?.setAttribute("aria-pressed", String(nextMode === "search"));
+    mobileRouteToggle?.setAttribute("aria-pressed", String(nextMode === "route"));
+    if (nextMode !== "search") hideSearchResults();
+    requestAnimationFrame(() => {
+      if (mapReady && map) map.resize();
+    });
   }
 
   function setFallbackMessage(message) {
@@ -548,10 +565,10 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     }
   }
 
+  // The map is intentionally kept free of decorative POI pins. Places remain
+  // available through search and route planning, but no category icons are
+  // painted over the basemap.
   function addMarkersForPlaces() {
-    // WAY●MARK's own decorative POI pins are intentionally disabled.
-    // Place data remains available in search, cards and route planning.
-    // Native OpenFreeMap / OpenStreetMap symbol layers are not modified.
     clearMarkers();
   }
 
@@ -594,6 +611,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
       if (mapReady) addMarkersForPlaces();
       renderRouteStops();
       updatePlacesStatus();
+      if (searchInput.value.trim()) renderSearchResults(searchInput.value, { loading: searchLoading });
       refreshAboutModalIfOpen();
       return true;
     } catch {
@@ -615,9 +633,17 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   }
 
   function updatePlacesStatus() {
-    // Do not show the technical place count/source beneath the search field.
-    // Keep the status line available for loading and genuine error messages.
-    if (places.length) setStatus("");
+    if (!places.length) return;
+    const source = placesSource === "mixed"
+      ? "OpenStreetMap + база WAY●MARK"
+      : placesSource === "openstreetmap"
+        ? "OpenStreetMap"
+        : "база WAY●MARK";
+    setStatus(source === "mixed"
+      ? "Данные WAY●MARK и OpenStreetMap"
+      : source === "openstreetmap"
+        ? "Данные OpenStreetMap"
+        : "Офлайн-база WAY●MARK");
   }
 
   function cityPlacesQuery(city) {
@@ -901,22 +927,22 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     return CATEGORY_META[category]?.label || "Место";
   }
 
-  function isPointFeatureWithinSelectionRadius(feature, event) {
+  function isFeatureAtClickLocation(feature, event) {
+    const sourceLayer = String(feature?.sourceLayer || "").toLowerCase();
     const geometry = feature?.geometry;
-    if (!geometry || geometry.type !== "Point" || !Array.isArray(geometry.coordinates)) return true;
-    const [x, y] = geometry.coordinates;
-    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
-
-    // queryRenderedFeatures returns point geometry in viewport pixel coordinates.
-    // Convert a 55 m ground radius to pixels at the current zoom and latitude.
-    const latitude = Number(event?.lngLat?.lat);
-    const zoom = Number(map?.getZoom?.());
-    if (!Number.isFinite(latitude) || !Number.isFinite(zoom)) return false;
-    const metersPerPixel = 156543.03392 * Math.cos(latitude * Math.PI / 180) / (2 ** zoom);
-    const radiusPx = Math.max(2, Math.min(80, 55 / Math.max(metersPerPixel, 0.01)));
-    const dx = x - event.point.x;
-    const dy = y - event.point.y;
-    return (dx * dx + dy * dy) <= radiusPx * radiusPx;
+    // Building footprints are genuine selectable areas. POI labels, however,
+    // must be selected near their actual point, not anywhere in a large hit box.
+    if (sourceLayer === "building") return geometry?.type === "Polygon" || geometry?.type === "MultiPolygon";
+    if (geometry?.type !== "Point" || !Array.isArray(geometry.coordinates)) return false;
+    const [lon, lat] = geometry.coordinates;
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) return false;
+    const toRad = (value) => value * Math.PI / 180;
+    const dLat = toRad(lat - event.lngLat.lat);
+    const dLon = toRad(lon - event.lngLat.lng);
+    const a = Math.sin(dLat / 2) ** 2
+      + Math.cos(toRad(event.lngLat.lat)) * Math.cos(toRad(lat)) * Math.sin(dLon / 2) ** 2;
+    const distance = 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return distance <= 55;
   }
 
   function handleVectorFeatureClick(event) {
@@ -930,10 +956,8 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     const feature = features.find((item) => {
       const layer = map.getLayer(item.layer?.id);
       const sourceLayer = String(item.sourceLayer || layer?.["source-layer"] || "");
-      // queryRenderedFeatures already performs hit-testing against visible
-      // symbols and their labels. Do not apply an additional geographic radius:
-      // it made valid POI icons/names impossible to select when not in search.
-      return isClickableMapFeature(sourceLayer, item.properties || {});
+      return isClickableMapFeature(sourceLayer, item.properties || {})
+        && isFeatureAtClickLocation(item, event);
     });
     if (!feature) return;
 
@@ -960,6 +984,22 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
 
   /* ------------------------------------------------------------ map setup */
 
+  function hideBasemapPoiIcons() {
+    if (!map) return;
+    const layers = map.getStyle()?.layers || [];
+    for (const layer of layers) {
+      if (layer.type !== "symbol" || !layer.layout?.["icon-image"]) continue;
+      // Hide symbol artwork only. Text labels (street/place names) remain.
+      try {
+        if (map.getPaintProperty(layer.id, "icon-opacity") !== 0) {
+          map.setPaintProperty(layer.id, "icon-opacity", 0);
+        }
+      } catch (error) {
+        console.debug("WAY●MARK: could not hide map symbol", layer.id, error);
+      }
+    }
+  }
+
   function setViewMode(mode, { animate = true } = {}) {
     if (!map || !mapReady) return;
     mapViewMode = mode === "3d" ? "3d" : "2d";
@@ -977,7 +1017,17 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
       else map.touchZoomRotate.disableRotation();
     }
 
-    document.querySelectorAll("[data-map-view]").forEach((button) => {
+    mobileSearchToggle?.addEventListener("click", () => {
+    setMobilePanelMode("search", { toggle: true });
+    if (mobilePanelMode === "search") {
+      requestAnimationFrame(() => searchInput.focus({ preventScroll: true }));
+    }
+  });
+  mobileRouteToggle?.addEventListener("click", () => {
+    setMobilePanelMode("route", { toggle: true });
+  });
+
+  document.querySelectorAll("[data-map-view]").forEach((button) => {
       const selected = button.dataset.mapView === mapViewMode;
       button.classList.toggle("active", selected);
       button.setAttribute("aria-pressed", String(selected));
@@ -1089,6 +1139,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
 
       map.once("load", () => {
         mapReady = true;
+        hideBasemapPoiIcons();
         add3DBuildingsLayer();
         map.addSource("waymark-city-route", { type: "geojson", data: emptyFeatureCollection() });
         map.addLayer({
@@ -1122,7 +1173,8 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
         const clickable = features.some((feature) => {
           const layer = map.getLayer(feature.layer?.id);
           const sourceLayer = String(feature.sourceLayer || layer?.["source-layer"] || "");
-          return isClickableMapFeature(sourceLayer, feature.properties || {});
+          return isClickableMapFeature(sourceLayer, feature.properties || {})
+            && isFeatureAtClickLocation(feature, event);
         });
         map.getCanvas().style.cursor = clickable ? "pointer" : "";
       });
@@ -1295,16 +1347,36 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   let searchSequence = 0;
   let searchLoading = false;
 
+  function searchPlacePool() {
+    // Search the complete offline city dataset, not only the smaller set used
+    // by the map/overview. Merge in live OSM results without duplicate IDs.
+    const result = [];
+    const seen = new Set();
+    for (const place of [...localPlaces, ...places]) {
+      if (!place || !place.id || seen.has(String(place.id))) continue;
+      seen.add(String(place.id));
+      result.push(place);
+    }
+    return result;
+  }
+
   function searchMatches(query) {
-    const normalized = String(query || "").trim().toLocaleLowerCase("ru-RU");
-    if (!normalized) return [];
-    return places
-      .filter((place) => {
-        const haystack = [place.name, place.address, CATEGORY_META[place.category]?.label]
-          .filter(Boolean).join(" ").toLocaleLowerCase("ru-RU");
-        return haystack.includes(normalized);
-      })
-      .slice(0, 8);
+    const normalized = String(query || "").trim().toLocaleLowerCase("ru-RU").replace(/\s+/g, " ");
+    if (!normalized) return { items: [], total: 0 };
+    const pool = searchPlacePool();
+    const ranked = [];
+    for (const place of pool) {
+      const name = String(place.name || "").toLocaleLowerCase("ru-RU");
+      const nameEn = String(place.nameEn || "").toLocaleLowerCase("ru-RU");
+      const address = String(place.address || "").toLocaleLowerCase("ru-RU");
+      const category = String(CATEGORY_META[place.category]?.label || "").toLocaleLowerCase("ru-RU");
+      const haystack = `${name} ${nameEn} ${address} ${category}`;
+      if (!haystack.includes(normalized)) continue;
+      const rank = name.startsWith(normalized) ? 0 : name.includes(normalized) ? 1 : nameEn.startsWith(normalized) ? 2 : 3;
+      ranked.push({ place, rank });
+    }
+    ranked.sort((a, b) => a.rank - b.rank || a.place.name.localeCompare(b.place.name, "ru"));
+    return { items: ranked.map((entry) => entry.place), total: ranked.length };
   }
 
   function renderSearchResults(query, { loading = searchLoading } = {}) {
@@ -1313,34 +1385,43 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
       hideSearchResults();
       return;
     }
-    const matches = searchMatches(trimmed);
+    const { items: matches } = searchMatches(trimmed);
 
     if (!matches.length && !loading) {
-      searchResults.innerHTML = `<div class="city-search-empty">Ничего не найдено. Попробуйте другое название.</div>`;
+      const message = trimmed.length < 2
+        ? "Введите ещё хотя бы одну букву."
+        : "Ничего не найдено. Попробуйте другое название.";
+      searchResults.innerHTML = `<div class="city-search-empty">${message}</div>`;
       searchResults.classList.remove("hidden");
       return;
     }
 
     searchResults.innerHTML = matches.map((place) => `
-      <button type="button" class="city-search-result" data-place-id="${escapeHtml(place.id)}">
+      <button type="button" class="city-search-result" data-place-id="${escapeHtml(place.id)}" role="option">
         <span class="city-search-result-icon" aria-hidden="true">${CATEGORY_META[place.category]?.icon || "📍"}</span>
         <span class="city-search-result-main">
           <strong>${escapeHtml(place.name)}</strong>
           <span>${escapeHtml(categoryLabelRu(place.tags || {}, place.category))}</span>
         </span>
       </button>
-    `).join("") + (loading ? `<div class="city-search-loading">Ищем места в этом городе…</div>` : "");
+    `).join("")
+      + (loading ? `<div class="city-search-loading">Ищем дополнительные места…</div>` : "");
     searchResults.classList.remove("hidden");
 
     searchResults.querySelectorAll("[data-place-id]").forEach((button) => {
       button.addEventListener("click", () => {
-        const place = places.find((item) => item.id === button.dataset.placeId);
-        if (!place) return;
+        const place = searchPlacePool().find((item) => String(item.id) === button.dataset.placeId);
+        if (!place || !Number.isFinite(place.lat) || !Number.isFinite(place.lon)) return;
         hideSearchResults();
         showPlaceDetails(place);
         if (mapReady && map) {
-          // A comfortable street-level view, slightly below the maximum zoom.
-          map.flyTo({ center: [place.lon, place.lat], zoom: 16.5, duration: 800, essential: true });
+          map.stop();
+          map.flyTo({
+            center: [place.lon, place.lat],
+            zoom: Math.min(16.5, map.getMaxZoom ? map.getMaxZoom() : 16.5),
+            duration: 900,
+            essential: true
+          });
         }
       });
     });
@@ -1375,9 +1456,14 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
         const payload = await response.json();
         if (requestId !== searchSequence || activeCity?.id !== city.id) return;
         const center = { lat: city.lat, lon: city.lon };
+        const existingPlaces = searchPlacePool();
         const found = normalizeOverpassPlaces(payload)
           .map((place) => ({ ...place, distanceMeters: distanceApproxMeters(place, center) }))
-          .filter((place) => !places.some((existing) => existing.id === place.id));
+          .filter((place) => !existingPlaces.some((existing) =>
+            String(existing.id) === String(place.id)
+            || (String(existing.name || "").toLocaleLowerCase("ru-RU") === String(place.name || "").toLocaleLowerCase("ru-RU")
+              && distanceApproxMeters(existing, place) < 160)
+          ));
         if (found.length && places.length < 600) {
           places = places.concat(found);
           addMarkersForPlaces();
@@ -1400,7 +1486,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     window.clearTimeout(searchTimer);
     const trimmed = String(query || "").trim();
     if (trimmed.length < 3) return;
-    if (searchMatches(trimmed).length >= 3) return;
+    if (searchMatches(trimmed).total >= 8) return;
     searchTimer = window.setTimeout(() => {
       searchCityOnOverpass(trimmed);
     }, 450);
@@ -1413,6 +1499,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
       return;
     }
     activeCity = city;
+    setMobilePanelMode("closed");
     hidePlaceDetails();
     hideSearchResults();
     closeAboutModal();
@@ -1464,6 +1551,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
 
   function close() {
     hidePlaceDetails();
+    setMobilePanelMode("closed");
     hideSearchResults();
     closeAboutModal();
     closeRoutesModal();
@@ -1483,6 +1571,16 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
 
   /* --------------------------------------------------------------- wiring */
 
+  mobileSearchToggle?.addEventListener("click", () => {
+    setMobilePanelMode("search", { toggle: true });
+    if (mobilePanelMode === "search") {
+      requestAnimationFrame(() => searchInput.focus({ preventScroll: true }));
+    }
+  });
+  mobileRouteToggle?.addEventListener("click", () => {
+    setMobilePanelMode("route", { toggle: true });
+  });
+
   document.querySelectorAll("[data-map-view]").forEach((button) => {
     button.addEventListener("click", () => {
       if (!mapReady || !map) return;
@@ -1501,7 +1599,11 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   });
 
   searchInput.addEventListener("input", (event) => {
-    renderSearchResults(event.target.value);
+    // Invalidate an older network response immediately when the user types
+    // another character, so stale results cannot replace the current query.
+    searchSequence += 1;
+    searchLoading = false;
+    renderSearchResults(event.target.value, { loading: false });
     scheduleRemoteSearch(event.target.value);
   });
   searchInput.addEventListener("focus", () => {

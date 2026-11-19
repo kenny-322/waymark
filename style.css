@@ -3248,8 +3248,11 @@ html[data-device="desktop"] .city-explorer-search input { font-size: 11px; }
   left: 0;
   right: 0;
   z-index: 8;
-  max-height: 258px;
+  max-height: min( min(42vh, 320px), calc(100dvh - 210px) );
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
   padding: 5px;
   border-radius: 13px;
   background: rgba(255, 255, 255, .98);
@@ -3269,6 +3272,14 @@ html[data-device="desktop"] .city-explorer-search input { font-size: 11px; }
   cursor: pointer;
 }
 
+
+@media (max-width: 700px) {
+  .city-search-results {
+    max-height: min(44dvh, calc(100dvh - 190px));
+    max-height: min(44vh, calc(100vh - 190px));
+  }
+}
+
 .city-search-result:hover { background: #eff4fb; }
 .city-search-result-icon { font-size: 14px; }
 .city-search-result-main { display: grid; gap: 1px; min-width: 0; }
@@ -3282,6 +3293,10 @@ html[data-device="desktop"] .city-explorer-search input { font-size: 11px; }
 }
 .city-search-result-main span { color: #8493a4; font-size: 9px; }
 .city-search-empty { padding: 10px; color: #8493a4; font-size: 10px; }
+.city-search-count { padding: 7px 9px 5px; color: #8493a4; font-size: 9px; text-align: center; }
+.city-search-loading { padding: 8px 9px; color: #718196; font-size: 9px; text-align: center; }
+.city-search-result:focus-visible { outline: 2px solid #4384e8; outline-offset: -2px; }
+
 
 /* route panel */
 html[data-device="desktop"] .city-explorer-route {
@@ -4530,3 +4545,154 @@ html[data-theme="dark"] .city-route-reset:hover { color: hsl(356, 40%, 58%); }
 .city-about-note { margin-top: 5px; }
 
 html[data-device="desktop"] .city-modal-panel { max-height: 92vh; }
+
+/* 1.58 — compact mobile map tools: bottom switcher + upward sheets */
+.city-mobile-tools { display: none; }
+
+@media (max-width: 760px) {
+  html[data-device="mobile"] .city-mobile-tools {
+    position: absolute;
+    z-index: 24;
+    left: 10px;
+    right: 10px;
+    bottom: max(9px, env(safe-area-inset-bottom));
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 5px;
+    padding: 5px;
+    border: 1px solid rgba(255,255,255,.9);
+    border-radius: 16px;
+    background: rgba(255,255,255,.94);
+    box-shadow: 0 8px 28px rgba(28,45,66,.16);
+    backdrop-filter: blur(18px) saturate(135%);
+    -webkit-backdrop-filter: blur(18px) saturate(135%);
+  }
+
+  html[data-device="mobile"] .city-mobile-tool {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-width: 0;
+    min-height: 43px;
+    border: 0;
+    border-radius: 11px;
+    color: #66788d;
+    background: transparent;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 750;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  html[data-device="mobile"] .city-mobile-tool.active {
+    color: #fff;
+    background: #286bd7;
+    box-shadow: 0 3px 10px rgba(40,107,215,.2);
+  }
+
+  html[data-device="mobile"] .city-mobile-tool-icon {
+    font-size: 20px;
+    line-height: 1;
+    font-weight: 500;
+  }
+
+  html[data-device="mobile"] .city-explorer-search,
+  html[data-device="mobile"] .city-explorer-route {
+    top: auto !important;
+    right: 10px !important;
+    bottom: calc(max(9px, env(safe-area-inset-bottom)) + 62px) !important;
+    left: 10px !important;
+    width: auto !important;
+    margin: 0;
+    display: none;
+    border: 1px solid rgba(255,255,255,.9);
+    border-radius: 17px;
+    background: rgba(255,255,255,.96);
+    box-shadow: 0 12px 34px rgba(28,45,66,.17);
+    backdrop-filter: blur(18px) saturate(135%);
+    -webkit-backdrop-filter: blur(18px) saturate(135%);
+  }
+
+  html[data-device="mobile"] #city-explorer.mobile-panel-search .city-explorer-search {
+    display: block;
+    z-index: 18;
+    padding: 10px;
+  }
+
+  html[data-device="mobile"] #city-explorer.mobile-panel-route .city-explorer-route {
+    display: flex;
+    z-index: 18;
+    flex-direction: column;
+    gap: 8px;
+    max-height: min(34dvh, 270px) !important;
+    padding: 11px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+
+  html[data-device="mobile"] .city-explorer-search .city-search-row {
+    min-height: 43px;
+    padding: 5px 9px;
+    border-radius: 12px;
+  }
+
+  html[data-device="mobile"] .city-explorer-search .city-search-row input {
+    min-width: 0;
+    font-size: 16px;
+  }
+
+  html[data-device="mobile"] .city-explorer-search .city-search-icon { font-size: 21px; }
+  html[data-device="mobile"] .city-explorer-search .city-explorer-data-status { display: none; }
+
+  /* Results grow upward from the search field, never below the screen edge. */
+  html[data-device="mobile"] .city-search-results {
+    top: auto;
+    bottom: calc(100% + 8px);
+    left: 0;
+    right: 0;
+    max-height: min(48dvh, calc(100dvh - 210px));
+    padding: 6px;
+    border-radius: 14px;
+    background: rgba(255,255,255,.98);
+    box-shadow: 0 12px 32px rgba(28,45,66,.18);
+  }
+
+  html[data-device="mobile"] .city-search-result {
+    min-height: 47px;
+    padding: 8px 9px;
+  }
+
+  html[data-device="mobile"] .city-search-result-main strong { font-size: 13px; }
+  html[data-device="mobile"] .city-search-result-main span { font-size: 10px; }
+
+  html[data-device="mobile"] .city-explorer-route .city-route-head h3 { font-size: 14px; }
+  html[data-device="mobile"] .city-explorer-route-stops {
+    max-height: 19dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+  html[data-device="mobile"] .city-explorer-stop { min-height: 38px; }
+  html[data-device="mobile"] .city-explorer-route-empty { padding: 9px; }
+  html[data-device="mobile"] .city-route-save { min-height: 36px; }
+
+  /* Keep the map tappable and visible behind the collapsed bottom switcher. */
+  html[data-device="mobile"] .city-explorer-attribution-note {
+    bottom: calc(70px + env(safe-area-inset-bottom));
+  }
+
+  html[data-device="mobile"] #city-route-return {
+    bottom: calc(72px + env(safe-area-inset-bottom));
+  }
+}
+
+html[data-theme="dark"][data-device="mobile"] .city-mobile-tools,
+html[data-theme="dark"][data-device="mobile"] .city-explorer-search,
+html[data-theme="dark"][data-device="mobile"] .city-explorer-route {
+  border-color: rgba(255,255,255,.10);
+  background: rgba(24,34,47,.96);
+}
+html[data-theme="dark"][data-device="mobile"] .city-mobile-tool { color: #a9b8c9; }
+html[data-theme="dark"][data-device="mobile"] .city-mobile-tool.active { color: #fff; background: #286bd7; }
