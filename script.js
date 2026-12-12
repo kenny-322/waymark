@@ -1,3 +1,4 @@
+import { normalizeSearch, searchRank } from "./search.js";
 import * as THREE from "three";
 import { CITY_DATA } from "./city-data.js";
 import { makePairKey, TRANSPORT_CONNECTIONS, TRANSPORT_DEFINITIONS } from "./transport-data.js";
@@ -53,9 +54,9 @@ applyLanguage();
 startI18nObserver();
 
 // Build marker: makes it obvious in the console which version the browser opened.
-export const WAYMARK_VERSION = "1.59";
+export const WAYMARK_VERSION = "1.60";
 document.documentElement.dataset.version = WAYMARK_VERSION;
-console.info(`WAY●MARK ${WAYMARK_VERSION} — мобильная карта города и поиск`);
+console.info(`WAY●MARK ${WAYMARK_VERSION} — путеводитель и поиск на карте`);
 
 // Startup overlay: wait for the first rendered frame and texture loading,
 // with a short fallback so a slow texture host cannot trap the user on it.
@@ -66,11 +67,12 @@ let startupHideScheduled = false;
 function finishStartupLoaderIfReady() {
   if (!startupLoader || !startupFirstFrameReady || !startupAssetsReady || startupHideScheduled) return;
   startupHideScheduled = true;
+  performance.mark("waymark-globe-ready");
   window.setTimeout(() => {
     startupLoader.classList.add("is-hidden");
     startupLoader.setAttribute("aria-hidden", "true");
     window.setTimeout(() => startupLoader.remove(), 500);
-  }, 220);
+  }, 80);
 }
 const startupAssetFallbackTimer = window.setTimeout(() => {
   startupAssetsReady = true;
@@ -484,56 +486,49 @@ let loadedTopologyTexture = null;
 
 // Load nice Earth textures. If a remote asset is unavailable,
 // the fallback base color remains usable.
-Promise.all([
-  // A clean blue-marble Earth reads better than the old brown-toned topography.
-  loadTexture("https://cdn.jsdelivr.net/npm/three-globe/example/img/earth-blue-marble.jpg", THREE.SRGBColorSpace),
-  loadTexture("https://cdn.jsdelivr.net/npm/three-globe/example/img/earth-topology.png"),
-  loadTexture("https://threejs.org/examples/textures/planets/earth_clouds_1024.png", THREE.SRGBColorSpace)
-]).then(async ([blueMarbleMap, topologyMap, cloudsMap]) => {
+function prepareTexture(texture) {
+  texture.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.ClampToEdgeWrapping;
+  return texture;
+}
+
+// Let the first view appear as soon as the Earth is ready.
+loadTexture("https://cdn.jsdelivr.net/npm/three-globe/example/img/earth-topology.png").then(texture => {
+  if (!texture) return;
+  loadedTopologyTexture = prepareTexture(texture);
+  if (!state.performanceMode) earthMaterial.bumpMap = texture;
+  earthMaterial.bumpScale = 0.045;
+  earthMaterial.needsUpdate = true;
+});
+
+loadTexture("https://threejs.org/examples/textures/planets/earth_clouds_1024.png", THREE.SRGBColorSpace).then(texture => {
+  if (!texture) return;
+  cloudMaterial.map = prepareTexture(texture);
+  cloudMaterial.color.set(0xffffff);
+  cloudMaterial.opacity = state.performanceMode ? 0 : CLOUD_OPACITY;
+  cloudMaterial.needsUpdate = true;
+});
+
+loadTexture("https://cdn.jsdelivr.net/npm/three-globe/example/img/earth-blue-marble.jpg", THREE.SRGBColorSpace).then(async blueMarbleMap => {
   // If the primary CDN asset is unavailable, fall back to the NASA topography.
   const earthMap = blueMarbleMap || await loadTexture(
     "https://assets.science.nasa.gov/content/dam/science/esd/eo/images/bmng/bmng-topography/january/world.topo.200401.3x5400x2700.jpg",
     THREE.SRGBColorSpace
   );
 
-  const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
-
-  for (const texture of [earthMap, topologyMap, cloudsMap]) {
-    if (!texture) continue;
-    texture.anisotropy = maxAnisotropy;
-    texture.wrapS = THREE.RepeatWrapping;
-    texture.wrapT = THREE.ClampToEdgeWrapping;
-  }
-
   if (earthMap) {
-    earthMap.colorSpace = THREE.SRGBColorSpace;
-    earthMaterial.map = earthMap;
-  }
-
-  if (topologyMap) {
-    loadedTopologyTexture = topologyMap;
-    earthMaterial.bumpMap = topologyMap;
-    earthMaterial.bumpScale = 0.045;
-  }
-
-  earthMaterial.needsUpdate = true;
-
-  if (cloudsMap) {
-    cloudMaterial.map = cloudsMap;
-    cloudMaterial.color.set(0xffffff);
-    cloudMaterial.opacity = CLOUD_OPACITY;
-    cloudMaterial.needsUpdate = true;
+    earthMaterial.map = prepareTexture(earthMap);
+    earthMaterial.needsUpdate = true;
   }
 
   // Progressive upgrade: the 2K map is already visible, and a 4K texture is
   // blended in as soon as it downloads, without delaying the first frame and
   // without a visible "model change".
-  if (blueMarbleMap) {
+  if (blueMarbleMap && !navigator.connection?.saveData) {
     loadDetailedEarthTexture().then((detailedMap) => {
       if (!detailedMap) return;
-      detailedMap.anisotropy = maxAnisotropy;
-      detailedMap.wrapS = THREE.RepeatWrapping;
-      detailedMap.wrapT = THREE.ClampToEdgeWrapping;
+      prepareTexture(detailedMap);
       detailedMap.colorSpace = THREE.SRGBColorSpace;
       detailedMap.needsUpdate = true;
       crossfadeEarthTexture(detailedMap, earthMap);
@@ -654,7 +649,7 @@ function cityToVector3(city, radius = GLOBE_RADIUS) {
 }
 
 const cityEntriesById = new Map();
-const CITY_MARKER_GEOMETRY = new THREE.SphereGeometry(0.027, 10, 10);
+const CITY_MARKER_GEOMETRY = new THREE.SphereGeometry(1, 10, 10);
 
 const cityEntries = CITY_DATA.map((city) => {
   const label = document.createElement("button");
@@ -667,7 +662,7 @@ const cityEntries = CITY_DATA.map((city) => {
   label.title = `${city.name}, ${city.country}`;
   label.addEventListener("click", (event) => {
     event.stopPropagation();
-    showCityCard(city);
+    previewCity(city);
   });
 
   cityLabelsRoot.appendChild(label);
@@ -729,7 +724,6 @@ function validateTransportNetwork() {
 
 validateTransportNetwork();
 
-const normalizeSearchText = (value) => String(value || "").trim().toLocaleLowerCase("ru");
 // Switches city and country names between Russian and English without touching
 // the catalogue file: the English values are stored next to the Russian ones.
 function applyCityLanguage() {
@@ -742,10 +736,6 @@ function applyCityLanguage() {
     city.name = english && city.name_en ? city.name_en : city.name_ru;
     city.country = english && city.country_en ? city.country_en : city.country_ru;
   }
-  for (const item of CITY_SEARCH_INDEX) {
-    item.name = normalizeSearchText(item.city.name);
-    item.country = normalizeSearchText(item.city.country);
-  }
   for (const entry of cityEntries) {
     const nameElement = entry.label.querySelector(".city-name");
     if (nameElement) nameElement.textContent = entry.city.name;
@@ -756,11 +746,10 @@ function applyCityLanguage() {
   state.labelsDirty = true;
   state.sceneDirty = true;
 }
-const CITY_SEARCH_INDEX = CITY_DATA.map((city) => ({
+const CITY_SEARCH_INDEX = CITY_DATA.map(city => ({
   city,
-  name: normalizeSearchText(city.name),
-  country: normalizeSearchText(city.country),
-  id: normalizeSearchText(city.id)
+  names: [city.name, city.name_en, city.id].map(normalizeSearch),
+  countries: [city.country, city.country_en].map(normalizeSearch)
 }));
 
 applyCityLanguage();
@@ -2213,8 +2202,8 @@ function showCityCard(city) {
       <div class="city-card-time" aria-label="Местное время"><strong data-city-time>${formatLocalTime(city)}</strong></div>
     </div>
     <div class="city-card-actions">
-      <button class="city-card-button city-card-button-primary" id="city-add-route-button" type="button">Добавить в маршрут</button>
       <button class="city-card-button city-card-button-explore" id="city-explore-button" type="button">Исследовать город <span aria-hidden="true">↗</span></button>
+      <button class="city-card-button city-card-button-primary" id="city-add-route-button" type="button">Добавить в маршрут</button>
       <button class="city-card-details-link" id="city-details-button" type="button">Подробнее о городе</button>
     </div>
   `;
@@ -2223,9 +2212,9 @@ function showCityCard(city) {
   cityCard.style.opacity = "0";
   cityCard.style.visibility = "hidden";
   requestAnimationFrame(() => {
+    cityCard.classList.add("visible");
     positionCityCard();
     cityCard.style.visibility = "visible";
-    cityCard.classList.add("visible");
   });
 
   document.getElementById("city-add-route-button")?.addEventListener("click", (event) => {
@@ -2235,6 +2224,11 @@ function showCityCard(city) {
   });
   document.getElementById("city-explore-button")?.addEventListener("click", (event) => {
     event.stopPropagation();
+    cancelAnimationFrame(cityFocusFrame);
+    cityFocusFrame = 0;
+    state.isFocusingCity = false;
+    state.globeVelocityX = state.globeVelocityY = 0;
+    setPerformanceMode(false);
     hideCityCard();
     cityExplorerController.open(city);
   });
@@ -2247,6 +2241,7 @@ function showCityCard(city) {
 function hideCityCard() {
   window.clearTimeout(cityCardHideTimer);
   cityCard.classList.remove("visible");
+  cityCard.style.opacity = "0";
   cityCardHideTimer = window.setTimeout(() => {
     cityCard.classList.add("hidden");
     state.previewCity = null;
@@ -2256,10 +2251,11 @@ function hideCityCard() {
 function positionCityCard() {
   const targetCity = state.previewCity || state.selectedDestination || state.selectedOrigin;
   if (!targetCity || cityCard.classList.contains("hidden")) return;
+  if (!cityCard.classList.contains("visible")) return;
 
   const position = projectCity(targetCity);
-  if (!position.visible) {
-    cityCard.style.opacity = "1";
+  if (!position.visible && !isMobileUiActive()) {
+    cityCard.style.opacity = "0";
     return;
   }
 
@@ -2269,10 +2265,12 @@ function positionCityCard() {
   const gap = 16;
   const width = Math.min(isMobileUiActive() ? 270 : 310, window.innerWidth - pad * 2);
   cityCard.style.width = `${width}px`;
-  // Measure the real compact card before choosing a location around the selected city.
-  cityCard.style.left = `${pad}px`;
-  cityCard.style.top = `${safeTop}px`;
-  cityCard.style.transform = "none";
+  if (isMobileUiActive()) {
+    cityCard.style.removeProperty("top");
+    cityCard.style.removeProperty("left");
+    cityCard.style.opacity = "1";
+    return;
+  }
   const rect = cityCard.getBoundingClientRect();
   const height = Math.max(100, rect.height || 140);
   const x = position.x;
@@ -2371,6 +2369,7 @@ function updateCityLabels() {
 
   const requiredCityIds = getRequiredCityIds();
   const cameraZ = camera.position.z;
+  const unitsPerPixel = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / window.innerHeight;
   const zoomTier = cameraZ >= 5.75 ? 1 : cameraZ >= 5.05 ? 2 : 3;
   // Keep country names at distant zoom and city names at medium zoom; avoid
   // the broad overlap that previously showed both label systems together.
@@ -2533,6 +2532,8 @@ function updateCityLabels() {
     entry.label.style.opacity = visible ? String(combinedCityFade) : "0";
     entry.label.style.pointerEvents = visible && combinedCityFade > 0.22 ? "auto" : "none";
 
+    const markerDepth = cameraZ - entry.marker.matrixWorld.elements[14];
+    entry.marker.scale.setScalar(unitsPerPixel * markerDepth * (candidate.forced ? 5 : 3));
     entry.marker.visible = (visible || candidate.forced) && combinedCityFade > 0.02;
     if (candidate.forced) {
       entry.marker.visible = frontFacing && inScreen && combinedCityFade > 0.02;
@@ -2549,7 +2550,7 @@ function updateCityLabels() {
 }
 
 function updateCityClock() {
-  const city = state.selectedDestination || state.selectedOrigin;
+  const city = state.previewCity || state.selectedDestination || state.selectedOrigin;
   if (!city || cityCard.classList.contains("hidden")) return;
 
   const timeElement = cityCard.querySelector("[data-city-time]");
@@ -2736,55 +2737,15 @@ const cityExplorerController = createCityExplorer({
   findCity: (cityId) => cityById.get(cityId) || null
 });
 
-// Smoothly bring a searched city to the front of the globe at a comfortable mid zoom.
 let cityFocusFrame = 0;
-function focusCityOnGlobe(city) {
-  if (!city) return;
+const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-  if (cityFocusFrame) cancelAnimationFrame(cityFocusFrame);
-
-  const startQuaternion = globeGroup.quaternion.clone();
-  const localDirection = cityToVector3(city, 1).normalize();
-  const worldDirection = localDirection.clone().applyQuaternion(startQuaternion).normalize();
-  const facingDirection = new THREE.Vector3(0, 0, 1);
-  const alignment = new THREE.Quaternion().setFromUnitVectors(worldDirection, facingDirection);
-  const targetQuaternion = alignment.multiply(startQuaternion.clone()).normalize();
-
-  const startZoom = camera.position.z;
-  const targetZoom = 4.85;
-  const startedAt = performance.now();
-  const duration = 680;
-
-  state.globeVelocityY = 0;
-  state.globeVelocityX = 0;
-  clearTimeout(state.qualityRestoreTimer);
-  setPerformanceMode(true);
-
-  const animateFocus = (now) => {
-    const progress = THREE.MathUtils.clamp((now - startedAt) / duration, 0, 1);
-    // Smoothstep keeps both the start and the end of the flight gentle.
-    const eased = progress * progress * (3 - 2 * progress);
-
-    globeGroup.quaternion.slerpQuaternions(startQuaternion, targetQuaternion, eased);
-    camera.position.z = startZoom + (clampedZoom - startZoom) * eased;
-    state.labelsDirty = true;
-    state.sceneDirty = true;
-
-    if (progress < 1) {
-      cityFocusFrame = requestAnimationFrame(animateFocus);
-    } else {
-      cityFocusFrame = 0;
-      clearTimeout(state.qualityRestoreTimer);
-      state.qualityRestoreTimer = setTimeout(() => setPerformanceMode(false), 180);
-    }
-  };
-
-  cityFocusFrame = requestAnimationFrame(animateFocus);
+function previewCity(city) {
+  const zoom = Math.min(camera.position.z, 4.85);
+  focusGlobeOnPoint(city.lat, city.lon, zoom, { duration: reducedMotion.matches ? 1 : 700 });
+  showCityCard(city);
 }
 
-// Smooth globe camera focus. Animate Euler yaw/pitch (with roll fixed to zero)
-// rather than a free quaternion, so finding a city cannot turn the globe upside down
-// or invert the horizontal swipe direction afterward.
 function focusGlobeOnPoint(lat, lon, targetZoom, { duration = 800 } = {}) {
   const localDirection = cityToVector3({ lat, lon }, 1).normalize();
   const latitudeAngle = Math.atan2(
@@ -2858,11 +2819,6 @@ function focusGlobeOnPoint(lat, lon, targetZoom, { duration = 800 } = {}) {
   cityFocusFrame = requestAnimationFrame(animateFocus);
 }
 
-function focusCityOnGlobeMobile(city) {
-  if (!city) return;
-  focusGlobeOnPoint(city.lat, city.lon, 4.85, { duration: 850 });
-}
-
 // Frames both ends of a route leg: the camera turns to the middle of the arc and
 // zooms out just enough to keep origin and destination on screen.
 function focusGlobeOnRoute(origin, destination, { duration = 1100 } = {}) {
@@ -2882,7 +2838,7 @@ function focusGlobeOnRoute(origin, destination, { duration = 1100 } = {}) {
 }
 
 function showSearchResults(query) {
-  const normalized = query.trim().toLowerCase();
+  const normalized = normalizeSearch(query);
 
   if (!normalized) {
     searchResults.classList.add("hidden");
@@ -2892,19 +2848,10 @@ function showSearchResults(query) {
 
   const matches = CITY_SEARCH_INDEX
     .map((item) => {
-      const fields = [item.name, item.country, item.id];
-      let score = 999;
-
-      for (const value of fields) {
-        const index = value.indexOf(normalized);
-        if (index === -1) continue;
-        const prefixBonus = index === 0 ? -12 : 0;
-        score = Math.min(score, index + prefixBonus);
-      }
-
+      const score = Math.min(searchRank(normalized, item.names), 5 + searchRank(normalized, item.countries));
       return { city: item.city, score };
     })
-    .filter((item) => item.score < 999)
+    .filter(item => Number.isFinite(item.score))
     .sort((a, b) => a.score - b.score || a.city.name.localeCompare(b.city.name, "ru"))
     .slice(0, 10)
     .map((item) => item.city);
@@ -2934,11 +2881,8 @@ function showSearchResults(query) {
       const city = findCity(button.dataset.cityId);
       if (!city) return;
 
-      // Use the stable Euler-based focus animation on every screen size. The old
-      // desktop quaternion path could rotate the globe around an unexpected axis.
-      focusCityOnGlobeMobile(city);
-      showCityCard(city);
-
+      searchInput.blur();
+      previewCity(city);
       searchInput.value = "";
       searchResults.classList.add("hidden");
     });
@@ -2947,8 +2891,6 @@ function showSearchResults(query) {
   searchResults.classList.remove("hidden");
 }
 
-const raycaster = new THREE.Raycaster();
-const pointer = new THREE.Vector2();
 const activeTouchPointers = new Map();
 let pinchZoomStart = null;
 
@@ -3148,26 +3090,24 @@ function handleCanvasPointerUp(event) {
   }, 150);
 
   if (!state.dragMoved) {
-    const rect = canvas.getBoundingClientRect();
-    pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-    pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-
-    raycaster.setFromCamera(pointer, camera);
-    const intersections = raycaster.intersectObjects(
-      cityEntries.map((entry) => entry.marker),
-      false
-    );
-
-    if (intersections.length) {
-      const city = findCity(intersections[0].object.userData.cityId);
-      if (city) showCityCard(city);
+    // Keep a comfortable target even when several small markers share a coastline.
+    let nearest = null;
+    let radius = event.pointerType === "touch" ? 17 : 9;
+    for (const { city, marker } of cityEntries) {
+      if (!marker.visible) continue;
+      const point = projectCity(city);
+      const distance = Math.hypot(point.x - event.clientX, point.y - event.clientY);
+      if (point.visible && distance < radius) {
+        nearest = city;
+        radius = distance;
+      }
     }
+    if (nearest) previewCity(nearest);
   }
 }
 
 function updateEdgeRotation(delta) {
-  // Do not touch Euler rotation while a mobile search-focus quaternion is animating.
-  if (isMobileUiActive() && state.isFocusingCity) return;
+  if (state.isFocusingCity || state.previewCity) return;
 
   const mobileUi = isMobileUiActive();
   // Direct mobile touch dragging already applies the globe rotation per pixel;
@@ -3297,7 +3237,15 @@ canvas.addEventListener("wheel", (event) => {
 
 window.addEventListener("resize", resize);
 
-searchInput.addEventListener("focus", () => setMobileMenuOpen(false));
+searchInput.addEventListener("focus", () => {
+  setMobileMenuOpen(false);
+  if (searchInput.value.trim()) showSearchResults(searchInput.value);
+});
+searchInput.addEventListener("keydown", event => {
+  if (event.isComposing || searchResults.classList.contains("hidden")) return;
+  if (event.key === "Enter") searchResults.querySelector("button")?.click();
+  if (event.key === "Escape") searchResults.classList.add("hidden");
+});
 searchInput.addEventListener("input", (event) => {
   showSearchResults(event.target.value);
 });
@@ -3435,6 +3383,7 @@ function animate(now) {
   const delta = Math.min((now - lastFrame) / 1000, 0.05);
   lastFrame = now;
 
+  if (cityExplorerController.isOpen && !state.routeAnimation) return;
   updateEdgeRotation(delta);
   if (!isMobileUiActive()) {
     globeGroup.rotation.x = THREE.MathUtils.clamp(
