@@ -11,7 +11,10 @@
     (() => {
       const mobileQuery = window.matchMedia("(max-width: 760px), (hover: none) and (pointer: coarse)");
       const updateDeviceMode = () => {
-        document.documentElement.dataset.device = mobileQuery.matches ? "mobile" : "desktop";
+        const device = mobileQuery.matches ? "mobile" : "desktop";
+        if (document.documentElement.dataset.device === device) return;
+        document.documentElement.dataset.device = device;
+        window.dispatchEvent(new Event("waymark-device-change"));
       };
       updateDeviceMode();
       if (mobileQuery.addEventListener) mobileQuery.addEventListener("change", updateDeviceMode);
@@ -71,6 +74,7 @@
 
         <button class="settings-button" id="settings-button" type="button" aria-label="Настройки" aria-haspopup="dialog">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <svg class="settings-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M9.6 2h4.8l.6 2.5 2 .9 2.3-1.3 2.4 4.1-1.9 1.7v4.2l1.9 1.7-2.4 4.1-2.3-1.3-2 .9-.6 2.5H9.6L9 19.5l-2-.9-2.3 1.3-2.4-4.1 1.9-1.7V9.9L2.3 8.2l2.4-4.1L7 5.4l2-.9Z"/><circle cx="12" cy="12" r="3.5"/></svg>
         </button>
 
         <div class="search-wrap">
@@ -141,7 +145,6 @@
           <span aria-hidden="true">←</span><span>Глобус</span>
         </button>
         <div class="city-explorer-heading">
-          <div class="city-explorer-kicker">РЕЖИМ ИССЛЕДОВАНИЯ</div>
           <h2 id="city-explorer-title">Город</h2>
           <div id="city-explorer-subtitle" class="city-explorer-subtitle">Выберите места на карте</div>
         </div>
@@ -151,6 +154,7 @@
         </nav>
         <button class="city-settings-button" id="city-settings-button" type="button" aria-label="Настройки" aria-haspopup="dialog">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <svg class="settings-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><path d="M9.6 2h4.8l.6 2.5 2 .9 2.3-1.3 2.4 4.1-1.9 1.7v4.2l1.9 1.7-2.4 4.1-2.3-1.3-2 .9-.6 2.5H9.6L9 19.5l-2-.9-2.3 1.3-2.4-4.1 1.9-1.7V9.9L2.3 8.2l2.4-4.1L7 5.4l2-.9Z"/><circle cx="12" cy="12" r="3.5"/></svg>
         </button>
       </header>
 
@@ -159,20 +163,11 @@
         <button type="button" class="city-view-button" data-map-view="3d" aria-pressed="false">3D</button>
       </div>
 
-      <nav id="city-mobile-tools" class="city-mobile-tools" aria-label="Инструменты карты">
-        <button id="city-mobile-search-toggle" class="city-mobile-tool active" type="button" aria-pressed="true">
-          <span class="city-mobile-tool-icon" aria-hidden="true">⌕</span><span>Поиск</span>
-        </button>
-        <button id="city-mobile-route-toggle" class="city-mobile-tool" type="button" aria-pressed="false">
-          <span class="city-mobile-tool-icon" aria-hidden="true">↗</span><span>Маршрут</span>
-        </button>
-      </nav>
-
       <section class="city-explorer-search glass-panel" aria-label="Поиск мест">
-        <div class="city-search-row">
-          <span class="city-search-icon" aria-hidden="true">⌕</span>
+        <label class="city-search-row" for="city-place-search">
+          <svg class="city-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" width="1em" height="1em" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
           <input id="city-place-search" type="search" placeholder="Найти место в городе" autocomplete="off" aria-label="Поиск места в городе" />
-        </div>
+        </label>
         <div id="city-search-results" class="city-search-results glass-panel hidden" role="listbox" aria-label="Результаты поиска"></div>
         <div id="city-explorer-data-status" class="city-explorer-data-status" role="status" aria-live="polite">Загружаем места…</div>
       </section>

@@ -53,9 +53,9 @@ applyLanguage();
 startI18nObserver();
 
 // Build marker: makes it obvious in the console which version the browser opened.
-export const WAYMARK_VERSION = "1.58";
+export const WAYMARK_VERSION = "1.59";
 document.documentElement.dataset.version = WAYMARK_VERSION;
-console.info(`WAY●MARK ${WAYMARK_VERSION} — мобильная панель поиска и маршрута`);
+console.info(`WAY●MARK ${WAYMARK_VERSION} — мобильная карта города и поиск`);
 
 // Startup overlay: wait for the first rendered frame and texture loading,
 // with a short fallback so a slow texture host cannot trap the user on it.
@@ -246,6 +246,7 @@ const mobileMenuToggle = document.getElementById("mobile-menu-toggle");
 function setMobileMenuOpen(open) {
   const topbar = mobileMenuToggle?.closest(".topbar");
   if (!topbar || !mobileMenuToggle) return;
+  if (open) searchResults.classList.add("hidden");
   topbar.classList.toggle("mobile-menu-open", open);
   mobileMenuToggle.setAttribute("aria-expanded", String(open));
   mobileMenuToggle.setAttribute("aria-label", open ? "Закрыть меню" : "Открыть меню");
@@ -2910,7 +2911,7 @@ function showSearchResults(query) {
 
   if (!matches.length) {
     searchResults.innerHTML = `
-      <div style="padding: 13px; color: #7d8792; font-size: 11px;">
+      <div style="padding: 13px; color: var(--text-soft); font-size: 11px;">
         Ничего не найдено
       </div>
     `;
@@ -3296,6 +3297,7 @@ canvas.addEventListener("wheel", (event) => {
 
 window.addEventListener("resize", resize);
 
+searchInput.addEventListener("focus", () => setMobileMenuOpen(false));
 searchInput.addEventListener("input", (event) => {
   showSearchResults(event.target.value);
 });
@@ -3336,6 +3338,7 @@ const settingsModal = document.getElementById("settings-modal");
 
 function openSettings() {
   if (!settingsModal) return;
+  setMobileMenuOpen(false);
   applyTheme();
   applyLanguage();
   settingsModal.classList.remove("hidden");

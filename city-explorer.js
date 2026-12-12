@@ -1,4 +1,4 @@
-/* WAY●MARK city explorer, v1.58.
+/* WAY●MARK city explorer, v1.59.
  * Trip-first city exploration: a map with a compact search, a growing route
  * panel and two sections — "О городе" and "Мои маршруты".
  * Place cards use structured map fields only: no house numbers, no postcodes,
@@ -227,8 +227,6 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   const routeSaveButton = elementById("city-route-save");
   const routeResetButton = elementById("city-route-reset");
   const routeReturnButton = elementById("city-route-return");
-  const mobileSearchToggle = elementById("city-mobile-search-toggle");
-  const mobileRouteToggle = elementById("city-mobile-route-toggle");
 
   const placeDetailsPanel = elementById("city-place-details");
   const placeDetailsTitle = elementById("city-place-details-title");
@@ -264,7 +262,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   let routeStops = [];
   let currentPlace = null;
   let isOpen = false;
-  let mobilePanelMode = "closed";
+  const isMobile = () => document.documentElement.dataset.device === "mobile";
   let mapViewMode = "2d";
   let selectedPlaceRequestId = 0;
   let lastReverseGeocodeAt = 0;
@@ -277,20 +275,40 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     statusElement.textContent = message;
   }
 
-  function setMobilePanelMode(mode, { toggle = false } = {}) {
-    if (document.documentElement.dataset.device !== "mobile") return;
-    const nextMode = toggle && mobilePanelMode === mode ? "closed" : mode;
-    mobilePanelMode = nextMode;
-    root.classList.toggle("mobile-panel-search", nextMode === "search");
-    root.classList.toggle("mobile-panel-route", nextMode === "route");
-    mobileSearchToggle?.classList.toggle("active", nextMode === "search");
-    mobileRouteToggle?.classList.toggle("active", nextMode === "route");
-    mobileSearchToggle?.setAttribute("aria-pressed", String(nextMode === "search"));
-    mobileRouteToggle?.setAttribute("aria-pressed", String(nextMode === "route"));
-    if (nextMode !== "search") hideSearchResults();
-    requestAnimationFrame(() => {
-      if (mapReady && map) map.resize();
-    });
+  const header = root.querySelector(".city-explorer-header");
+  const viewToggle = root.querySelector(".city-explorer-view-toggle");
+
+  function updateSubtitle() {
+    subtitleElement.textContent = isMobile() ? activeCity.country : `${activeCity.country} · Векторная карта`;
+  }
+
+  function syncDeviceLayout() {
+    if (isMobile()) {
+      header.insertBefore(viewToggle, header.querySelector(".city-explorer-actions"));
+      closeRoutesModal();
+      hidePlaceDetails();
+    } else {
+      header.after(viewToggle);
+    }
+    if (!isOpen) return;
+    updateSubtitle();
+    refreshRouteLine();
+    updateRouteReturnButton();
+    refreshAboutModalIfOpen();
+    layoutRoutePanel();
+    positionSearch();
+  }
+
+  // The keyboard can shrink and pan the visual viewport without resizing the map.
+  function positionSearch() {
+    if (!isOpen || !isMobile()) return;
+    const viewport = window.visualViewport;
+    const top = viewport?.offsetTop ?? 0;
+    const bottom = top + (viewport?.height ?? window.innerHeight);
+    const covered = Math.max(0, root.getBoundingClientRect().bottom - bottom);
+    searchPanel.style.setProperty("--covered-bottom", covered + "px");
+    const space = searchPanel.getBoundingClientRect().top - Math.max(top, header.getBoundingClientRect().bottom) - 16;
+    searchPanel.style.setProperty("--results-space", Math.max(56, space) + "px");
   }
 
   function setFallbackMessage(message) {
@@ -305,7 +323,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   /* ---------------------------------------------------------------- route */
 
   function routeGeoJSON() {
-    if (routeStops.length < 2) return emptyFeatureCollection();
+    if (isMobile() || routeStops.length < 2) return emptyFeatureCollection();
     return {
       type: "Feature",
       properties: { routeType: "city-walk" },
@@ -327,15 +345,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   }
 
   function layoutRoutePanel() {
-    if (!isOpen) return;
-    const isMobile = document.documentElement.dataset.device === "mobile";
-    if (isMobile) {
-      // Mobile keeps its own bottom-sheet height and a short stop list.
-      const limited = Math.min(window.innerHeight * 0.36, 310);
-      routePanel.style.maxHeight = `${limited}px`;
-      maxRouteStops = Math.max(2, Math.min(6, Math.floor((limited - 110) / 40)));
-      return;
-    }
+    if (!isOpen || isMobile()) return;
     // Desktop: the route panel sits under the search panel and grows downwards.
     const searchRect = searchPanel.getBoundingClientRect();
     const top = Math.max(120, searchRect.bottom + 12);
@@ -420,6 +430,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   }
 
   function addPlaceToRoute(place, { atStart = false, silent = false } = {}) {
+    if (isMobile()) return;
     if (!place?.id) return false;
     if (isInRoute(place)) {
       onToast("Это место уже в маршруте");
@@ -438,7 +449,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
 
 
   function fitRoute({ duration = 850 } = {}) {
-    if (!mapReady || !map || !routeStops.length) return;
+    if (isMobile() || !mapReady || !map || !routeStops.length) return;
     if (routeStops.length === 1) {
       map.flyTo({
         center: [routeStops[0].lon, routeStops[0].lat],
@@ -467,7 +478,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   }
 
   function updateRouteReturnButton() {
-    const show = routeStops.length >= 2 && mapReady && !isRouteVisible();
+    const show = !isMobile() && routeStops.length >= 2 && mapReady && !isRouteVisible();
     routeReturnButton.classList.toggle("hidden", !show);
   }
 
@@ -494,7 +505,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   }
 
   function saveCurrentRoute() {
-    if (!activeCity) return;
+    if (isMobile() || !activeCity) return;
     if (routeStops.length < 2) {
       onToast("Выберите как минимум два места");
       return;
@@ -537,6 +548,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   }
 
   async function openSavedRoute(route) {
+    if (isMobile()) return;
     const city = findCity(route.cityId);
     if (!city) {
       onToast("Город этого маршрута недоступен.");
@@ -611,7 +623,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
       if (mapReady) addMarkersForPlaces();
       renderRouteStops();
       updatePlacesStatus();
-      if (searchInput.value.trim()) renderSearchResults(searchInput.value, { loading: searchLoading });
+      if (document.activeElement === searchInput && searchInput.value.trim()) renderSearchResults(searchInput.value, { loading: searchLoading });
       refreshAboutModalIfOpen();
       return true;
     } catch {
@@ -1017,17 +1029,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
       else map.touchZoomRotate.disableRotation();
     }
 
-    mobileSearchToggle?.addEventListener("click", () => {
-    setMobilePanelMode("search", { toggle: true });
-    if (mobilePanelMode === "search") {
-      requestAnimationFrame(() => searchInput.focus({ preventScroll: true }));
-    }
-  });
-  mobileRouteToggle?.addEventListener("click", () => {
-    setMobilePanelMode("route", { toggle: true });
-  });
-
-  document.querySelectorAll("[data-map-view]").forEach((button) => {
+    document.querySelectorAll("[data-map-view]").forEach((button) => {
       const selected = button.dataset.mapView === mapViewMode;
       button.classList.toggle("active", selected);
       button.setAttribute("aria-pressed", String(selected));
@@ -1214,6 +1216,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   }
 
   function buildThemeRoute(themeId) {
+    if (isMobile()) return;
     const theme = ROUTE_THEMES.find((item) => item.id === themeId);
     if (!theme) return;
     const pool = routeCandidates(theme);
@@ -1248,14 +1251,14 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
           </div>`).join("")
       : `<div class="city-popular-empty">Список популярных мест пока пуст.</div>`;
 
-    const themeMarkup = ROUTE_THEMES.map((theme) => `
+    const themeMarkup = isMobile() ? "" : ROUTE_THEMES.map((theme) => `
       <button type="button" class="city-theme" data-theme="${theme.id}">
         <span class="city-theme-icon" aria-hidden="true">${theme.icon}</span>
         <span class="city-theme-title">${theme.title}</span>
         <span class="city-theme-caption">${theme.caption}</span>
       </button>`).join("");
 
-    const routableCount = places.filter((place) => ROUTABLE_CATEGORIES.has(place.category)).length;
+    const routableCount = isMobile() ? 0 : places.filter((place) => ROUTABLE_CATEGORIES.has(place.category)).length;
 
     aboutContent.innerHTML = `
       <div class="city-about-hero">
@@ -1272,13 +1275,13 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
           <h3>Популярные места</h3>
           <div class="city-popular-list">${popularMarkup}</div>
         </section>
-        <section class="city-about-routes">
+        ${isMobile() ? "" : `<section class="city-about-routes">
           <h3>Маршрут по интересам</h3>
           <p class="city-about-hint">Выберите тему — соберём маршрут по интересным местам города.</p>
           <div class="city-theme-grid">${themeMarkup}</div>
           <button id="city-theme-build" class="city-theme-build" type="button" disabled>Составить маршрут</button>
           <p class="city-about-note">${routableCount ? `Доступно мест для маршрута: ${routableCount}` : "Места ещё загружаются — кнопка станет активной через несколько секунд."}</p>
-        </section>
+        </section>`}
       </div>
     `;
 
@@ -1321,6 +1324,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     aboutTitle.textContent = activeCity.name;
     renderAboutContent();
     aboutModal.classList.remove("hidden");
+    aboutContent.scrollTop = 0;
   }
 
   function closeAboutModal() {
@@ -1328,6 +1332,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   }
 
   function openRoutesModal() {
+    if (isMobile()) return;
     renderSavedRoutes();
     routesModal.classList.remove("hidden");
   }
@@ -1339,6 +1344,9 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   /* ---------------------------------------------------------------- search */
 
   function hideSearchResults() {
+    window.clearTimeout(searchTimer);
+    searchSequence += 1;
+    searchLoading = false;
     searchResults.classList.add("hidden");
     searchResults.replaceChildren();
   }
@@ -1413,6 +1421,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
         const place = searchPlacePool().find((item) => String(item.id) === button.dataset.placeId);
         if (!place || !Number.isFinite(place.lat) || !Number.isFinite(place.lon)) return;
         hideSearchResults();
+        if (isMobile()) searchInput.blur();
         showPlaceDetails(place);
         if (mapReady && map) {
           map.stop();
@@ -1499,7 +1508,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
       return;
     }
     activeCity = city;
-    setMobilePanelMode("closed");
+    searchInput.blur();
     hidePlaceDetails();
     hideSearchResults();
     closeAboutModal();
@@ -1517,8 +1526,9 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
 
     renderRouteStops();
     titleElement.textContent = city.name;
-    subtitleElement.textContent = `${city.country} · Векторная карта`;
+    updateSubtitle();
     root.classList.remove("hidden");
+    positionSearch();
     document.body.classList.add("city-explorer-open");
     setStatus("Подключаем карту и загружаем места…");
     routeReturnButton.classList.add("hidden");
@@ -1551,7 +1561,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
 
   function close() {
     hidePlaceDetails();
-    setMobilePanelMode("closed");
+    searchInput.blur();
     hideSearchResults();
     closeAboutModal();
     closeRoutesModal();
@@ -1571,15 +1581,10 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
 
   /* --------------------------------------------------------------- wiring */
 
-  mobileSearchToggle?.addEventListener("click", () => {
-    setMobilePanelMode("search", { toggle: true });
-    if (mobilePanelMode === "search") {
-      requestAnimationFrame(() => searchInput.focus({ preventScroll: true }));
-    }
-  });
-  mobileRouteToggle?.addEventListener("click", () => {
-    setMobilePanelMode("route", { toggle: true });
-  });
+  syncDeviceLayout();
+  window.addEventListener("waymark-device-change", syncDeviceLayout);
+  window.visualViewport?.addEventListener("resize", positionSearch);
+  window.visualViewport?.addEventListener("scroll", positionSearch);
 
   document.querySelectorAll("[data-map-view]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -1607,6 +1612,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     scheduleRemoteSearch(event.target.value);
   });
   searchInput.addEventListener("focus", () => {
+    positionSearch();
     if (searchInput.value.trim()) renderSearchResults(searchInput.value);
   });
 
@@ -1623,11 +1629,15 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   });
 
   document.addEventListener("pointerdown", (event) => {
-    if (!event.target.closest(".city-explorer-search")) hideSearchResults();
+    if (!isOpen || event.target.closest(".city-explorer-search")) return;
+    hideSearchResults();
+    if (isMobile()) searchInput.blur();
   });
 
   window.addEventListener("resize", () => {
-    if (isOpen) layoutRoutePanel();
+    if (!isOpen) return;
+    layoutRoutePanel();
+    positionSearch();
   });
 
   root.addEventListener("keydown", (event) => {
