@@ -54,9 +54,9 @@ applyLanguage();
 startI18nObserver();
 
 // Build marker: makes it obvious in the console which version the browser opened.
-export const WAYMARK_VERSION = "1.60";
+export const WAYMARK_VERSION = "1.61";
 document.documentElement.dataset.version = WAYMARK_VERSION;
-console.info(`WAY●MARK ${WAYMARK_VERSION} — путеводитель и поиск на карте`);
+console.info(`WAY●MARK ${WAYMARK_VERSION} — новые города и расширенный поиск мест`);
 
 // Startup overlay: wait for the first rendered frame and texture loading,
 // with a short fallback so a slow texture host cannot trap the user on it.
@@ -83,7 +83,7 @@ const startupAssetFallbackTimer = window.setTimeout(() => {
    WAY●MARK — Prototype 1.32
    Adaptive globe + city exploration:
    - Full-screen 3D globe
-   - 215 cities
+   - City catalog
    - Surprise route generator
    - Mouse/touch drag, wheel and pinch interaction
    - Edge-hover automatic rotation
@@ -120,7 +120,7 @@ function getCityVisibilityTier(city) {
 function getRequiredCityIds() {
   return new Set(
     state.tripSegments.flatMap((segment) => [segment.origin.id, segment.destination.id])
-      .concat([state.selectedOrigin?.id, state.selectedDestination?.id].filter(Boolean))
+      .concat([state.selectedOrigin?.id, state.selectedDestination?.id, state.previewCity?.id].filter(Boolean))
   );
 }
 
@@ -748,7 +748,7 @@ function applyCityLanguage() {
 }
 const CITY_SEARCH_INDEX = CITY_DATA.map(city => ({
   city,
-  names: [city.name, city.name_en, city.id].map(normalizeSearch),
+  names: [city.name, city.name_en, city.id, ...(city.aliases || [])].map(normalizeSearch),
   countries: [city.country, city.country_en].map(normalizeSearch)
 }));
 
@@ -1868,7 +1868,7 @@ function startSurpriseJourney(mode, count, filters = state.surpriseFilters) {
 }
 
 const CURRENCY_TO_RUB = {
-  RUB: 1, USD: 95, EUR: 105, GBP: 125, CHF: 132, JPY: 0.65, CNY: 13.2, HKD: 12.1,
+  RUB: 1, MVR: 6.16, USD: 95, EUR: 105, GBP: 125, CHF: 132, JPY: 0.65, CNY: 13.2, HKD: 12.1,
   MOP: 11.8, TWD: 3.0, KRW: 0.069, SGD: 74, AUD: 63, CAD: 70, NZD: 55, AED: 26,
   TRY: 2.65, INR: 1.13, THB: 2.75, MXN: 5.5, BRL: 18, ARS: 0.08, EGP: 1.95, ZAR: 5.2,
   CZK: 4.25, SEK: 9.2, NOK: 9.3, DKK: 14.1, ISK: 0.68, PLN: 24.5, RON: 21.1, BGN: 53.7,
@@ -1881,7 +1881,7 @@ const CURRENCY_TO_RUB = {
 };
 
 const CURRENCY_LABELS = {
-  RUB: "Российский рубль", USD: "Доллар США", EUR: "Евро", GBP: "Фунт стерлингов", CHF: "Швейцарский франк",
+  RUB: "Российский рубль", MVR: "Мальдивская руфия", USD: "Доллар США", EUR: "Евро", GBP: "Фунт стерлингов", CHF: "Швейцарский франк",
   JPY: "Японская иена", CNY: "Китайский юань", HKD: "Гонконгский доллар", MOP: "Патака Макао", TWD: "Новый тайваньский доллар",
   KRW: "Южнокорейская вона", SGD: "Сингапурский доллар", AUD: "Австралийский доллар", CAD: "Канадский доллар", NZD: "Новозеландский доллар",
   AED: "Дирхам ОАЭ", TRY: "Турецкая лира", INR: "Индийская рупия", THB: "Тайский бат", MXN: "Мексиканское песо", BRL: "Бразильский реал",
@@ -2740,9 +2740,18 @@ const cityExplorerController = createCityExplorer({
 let cityFocusFrame = 0;
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-function previewCity(city) {
-  const zoom = Math.min(camera.position.z, 4.85);
-  focusGlobeOnPoint(city.lat, city.lon, zoom, { duration: reducedMotion.matches ? 1 : 700 });
+function previewCity(city, { fromSearch = false } = {}) {
+  if (fromSearch || isMobileUiActive()) {
+    const zoom = Math.min(camera.position.z, 4.85);
+    focusGlobeOnPoint(city.lat, city.lon, zoom, { duration: reducedMotion.matches ? 1 : 700 });
+  } else {
+    // Keep a direct desktop selection anchored even during an earlier search flight.
+    cancelAnimationFrame(cityFocusFrame);
+    cityFocusFrame = 0;
+    state.isFocusingCity = false;
+    state.globeVelocityX = state.globeVelocityY = 0;
+    setPerformanceMode(false);
+  }
   showCityCard(city);
 }
 
@@ -2882,7 +2891,7 @@ function showSearchResults(query) {
       if (!city) return;
 
       searchInput.blur();
-      previewCity(city);
+      previewCity(city, { fromSearch: true });
       searchInput.value = "";
       searchResults.classList.add("hidden");
     });

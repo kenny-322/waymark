@@ -1,6 +1,6 @@
 import { normalizeSearch, searchRank } from "./search.js";
 import { LANDMARKS } from "./landmarks.js";
-/* WAY●MARK city explorer, v1.60.
+/* WAY●MARK city explorer, v1.61.
  * Trip-first city exploration: a map with a compact search, a growing route
  * panel and two sections — "О городе" and "Мои маршруты".
  * Place cards use structured map fields only: no house numbers, no postcodes,
@@ -266,7 +266,12 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   let placesController = null;
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-  let placesSource = "local";
+  let livePlaces = [];
+  let queriedPlaces = [];
+  let searchIndex = [];
+  let lastQuery = "";
+  let lastMatches = [];
+  const nameOrder = new Intl.Collator("ru");
   let markers = [];
   let routeStops = [];
   let currentPlace = null;
@@ -303,7 +308,8 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     updateSubtitle();
     refreshRouteLine();
     updateRouteReturnButton();
-    refreshAboutModalIfOpen();
+    updateCatalog();
+    if (isMobile()) refreshAboutModalIfOpen();
     layoutRoutePanel();
     positionSearch();
   }
@@ -617,55 +623,63 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
         lon: Number(item.lon),
         description: String(item.d || "").trim(),
         nameEn: String(item.ne || "").trim(),
-        tags: { wikidata: item.id, source: "wikidata" },
-        sourceName: "Wikipedia / Wikidata",
+        ...catalogSource(item.id),
         distanceMeters: distanceApproxMeters({ lat: Number(item.lat), lon: Number(item.lon) }, center)
       })).filter((place) => place.name && Number.isFinite(place.lat) && Number.isFinite(place.lon));
       if (!localPlaces.length) return false;
 
-      if (!places.length) {
-        places = choosePlacesForMap(localPlaces);
-        placesSource = "local";
-      } else {
-        places = choosePlacesForMap(mergePlaceLists(localPlaces, places));
-        placesSource = placesSource === "openstreetmap" ? "mixed" : placesSource;
-      }
-      if (mapReady) addMarkersForPlaces();
-      renderRouteStops();
-      updatePlacesStatus();
-      if (document.activeElement === searchInput && searchInput.value.trim()) renderSearchResults(searchInput.value, { loading: searchLoading });
-      refreshAboutModalIfOpen();
+      updateCatalog();
       return true;
     } catch {
       return false;
     }
   }
 
-  function mergePlaceLists(extraPlaces, basePlaces) {
-    const merged = basePlaces.slice();
-    for (const place of extraPlaces) {
-      const name = place.name.toLocaleLowerCase("ru-RU");
-      const exists = merged.some((other) =>
-        other.name.toLocaleLowerCase("ru-RU") === name &&
-        distanceApproxMeters(other, place) < 160
-      );
-      if (!exists) merged.push(place);
-    }
-    return merged;
+  function catalogSource(id) {
+    const page = /^wiki-(ru|en):(\d+)$/.exec(id);
+    if (!page) return { tags: { wikidata: id, source: "wikidata" }, sourceName: "Wikipedia / Wikidata" };
+    return {
+      website: "https://" + page[1] + ".wikipedia.org/?curid=" + page[2],
+      tags: { wikipedia: page[1] + ":" + page[2] },
+      sourceName: "Wikipedia"
+    };
   }
 
-  function updatePlacesStatus() {
-    if (!places.length) return;
-    const source = placesSource === "mixed"
-      ? "OpenStreetMap + база WAY●MARK"
-      : placesSource === "openstreetmap"
-        ? "OpenStreetMap"
-        : "база WAY●MARK";
-    setStatus(source === "mixed"
-      ? "Данные WAY●MARK и OpenStreetMap"
-      : source === "openstreetmap"
-        ? "Данные OpenStreetMap"
-        : "Офлайн-база WAY●MARK");
+  // Only route suggestions need a small, balanced sample. Search includes the full catalog.
+  function updateCatalog() {
+    const byName = new Map();
+    const seen = new Set();
+    searchIndex = [];
+    lastQuery = "";
+    lastMatches = [];
+    for (const place of [...landmarks, ...livePlaces, ...localPlaces, ...queriedPlaces]) {
+      if (!place.id || seen.has(place.id)) continue;
+      seen.add(place.id);
+      const tags = place.tags || {};
+      const names = [place.name, place.nameEn, tags.name, tags["name:en"], tags["name:ru"]]
+        .filter(Boolean).map(normalizeSearch);
+      const key = names[0];
+      const nearby = byName.get(key) || [];
+      const duplicate = nearby.find(entry => distanceApproxMeters(entry.place, place) < 160);
+      if (duplicate) {
+        for (const name of names) if (!duplicate.names.includes(name)) duplicate.names.push(name);
+        continue;
+      }
+      const details = [place.address, districtOf(place), CATEGORY_META[place.category]?.label, place.category]
+        .filter(Boolean).map(normalizeSearch);
+      const entry = { place, names: [...new Set(names)], details };
+      nearby.push(entry);
+      byName.set(key, nearby);
+      searchIndex.push(entry);
+    }
+
+    places = isMobile() ? [] : choosePlacesForMap(searchIndex.map(entry => entry.place));
+    if (livePlaces.length && localPlaces.length) setStatus("Данные WAY●MARK и OpenStreetMap");
+    else if (livePlaces.length) setStatus("Данные OpenStreetMap");
+    else if (searchIndex.length) setStatus("Офлайн-база WAY●MARK");
+    else setStatus("Для этого района пока не нашлись подписанные места.");
+    if (!searchResults.classList.contains("hidden")) renderSearchResults(searchInput.value);
+    if (!isMobile()) refreshAboutModalIfOpen();
   }
 
   function cityPlacesQuery(city) {
@@ -702,22 +716,8 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
           ...place,
           distanceMeters: distanceApproxMeters(place, center)
         }));
-        // Live OSM data is the richest source; the offline base fills the gaps.
-        const merged = localPlaces.length ? mergePlaceLists(localPlaces, ranked) : ranked;
-        places = choosePlacesForMap(merged);
-        placesSource = !ranked.length && localPlaces.length
-          ? "local"
-          : localPlaces.length
-            ? "mixed"
-            : "openstreetmap";
-        if (!places.length) {
-          setStatus("Для этого района пока не нашлись подписанные места.");
-        } else {
-          updatePlacesStatus();
-        }
-        addMarkersForPlaces();
-        renderRouteStops();
-        refreshAboutModalIfOpen();
+        livePlaces = ranked;
+        updateCatalog();
         return;
       } catch (error) {
         if (requestId !== requestSequence) return;
@@ -728,18 +728,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     }
 
     if (requestId !== requestSequence || activeCity?.id !== city.id) return;
-    if (localPlaces.length) {
-      // The offline base keeps routes, cards and search usable offline.
-      places = choosePlacesForMap(localPlaces);
-      placesSource = "local";
-      updatePlacesStatus();
-    } else {
-      places = [];
-      setStatus("Не удалось загрузить места. Попробуйте позже.");
-    }
-    addMarkersForPlaces();
-    renderRouteStops();
-    refreshAboutModalIfOpen();
+    if (!searchIndex.length) setStatus("Не удалось загрузить места. Попробуйте позже.");
     console.warn("WAY●MARK: place data request failed for city explorer.", lastError);
   }
 
@@ -1311,8 +1300,8 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     aboutContent.querySelectorAll("[data-popular]").forEach(button => {
       button.addEventListener("click", () => {
         const [name] = popular[Number(button.dataset.popular)];
-        const match = searchPlacePool().find(place =>
-          [place.name, place.nameEn].some(value => normalizeSearch(value) === normalizeSearch(name)));
+        const query = normalizeSearch(name);
+        const match = searchIndex.find(entry => entry.names.includes(query))?.place;
         closeAboutModal();
         if (match) {
           selectPlace(match);
@@ -1388,6 +1377,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     searchSequence += 1;
     searchLoading = false;
     searchResults.classList.add("hidden");
+    searchResults.onscroll = null;
     searchResults.replaceChildren();
   }
 
@@ -1395,34 +1385,20 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
   let searchSequence = 0;
   let searchLoading = false;
 
-  function searchPlacePool() {
-    // Search the complete offline city dataset, not only the smaller set used
-    // by the map/overview. Merge in live OSM results without duplicate IDs.
-    const result = [];
-    const seen = new Set();
-    for (const place of [...landmarks, ...localPlaces, ...places]) {
-      if (!place || !place.id || seen.has(String(place.id))) continue;
-      seen.add(String(place.id));
-      if (!landmarks.includes(place) && landmarks.some(item =>
-        item.name === place.name && distanceApproxMeters(item, place) < 250)) continue;
-      result.push(place);
-    }
-    return result;
-  }
-
   function searchMatches(query) {
     const normalized = normalizeSearch(query);
+    if (!normalized) return [];
+    if (lastQuery === normalized) return lastMatches;
     const ranked = [];
-    if (!normalized) return { items: [], total: 0 };
-    for (const place of searchPlacePool()) {
-      const tags = place.tags || {};
-      const names = [place.name, place.nameEn, tags.name, tags["name:en"]].map(normalizeSearch);
-      const details = [place.address, districtOf(place), CATEGORY_META[place.category]?.label, place.category];
-      const rank = Math.min(searchRank(normalized, names), 5 + searchRank(normalized, details.map(normalizeSearch)));
+    for (const { place, names, details } of searchIndex) {
+      let rank = searchRank(normalized, names);
+      if (!Number.isFinite(rank)) rank = 5 + searchRank(normalized, details);
       if (Number.isFinite(rank)) ranked.push({ place, rank });
     }
-    ranked.sort((a, b) => a.rank - b.rank || a.place.name.localeCompare(b.place.name, "ru"));
-    return { items: ranked.map(entry => entry.place), total: ranked.length };
+    ranked.sort((a, b) => a.rank - b.rank || nameOrder.compare(a.place.name, b.place.name));
+    lastQuery = normalized;
+    lastMatches = ranked.map(entry => entry.place);
+    return lastMatches;
   }
 
   function districtOf(place) {
@@ -1464,7 +1440,8 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
       hideSearchResults();
       return;
     }
-    const { items: matches } = searchMatches(trimmed);
+    const matches = searchMatches(trimmed);
+    searchResults.onscroll = null;
 
     if (!matches.length && !loading) {
       const message = trimmed.length < 2
@@ -1475,7 +1452,13 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
       return;
     }
 
-    searchResults.innerHTML = matches.map((place) => `
+    searchResults.replaceChildren();
+    searchResults.scrollTop = 0;
+    let rendered = 0;
+    function appendResults() {
+      const page = matches.slice(rendered, rendered + 35);
+      rendered += page.length;
+      const buttons = page.map((place) => `
       <button type="button" class="city-search-result" data-place-id="${escapeHtml(place.id)}" role="option">
         <span class="city-search-result-icon" aria-hidden="true">${CATEGORY_META[place.category]?.icon || "📍"}</span>
         <span class="city-search-result-main">
@@ -1483,18 +1466,25 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
           <span>${escapeHtml([categoryLabelRu(place.tags || {}, place.category), districtOf(place)].filter(Boolean).join(" · "))}</span>
         </span>
       </button>
-    `).join("")
-      + (loading ? `<div class="city-search-loading">Ищем дополнительные места…</div>` : "");
+      `).join("");
+      searchResults.insertAdjacentHTML("beforeend", buttons);
+      if (rendered === matches.length && loading) {
+        searchResults.insertAdjacentHTML("beforeend", '<div class="city-search-loading">Ищем дополнительные места…</div>');
+      }
+    }
+    appendResults();
+    searchResults.onscroll = () => {
+      if (rendered < matches.length && searchResults.scrollTop + searchResults.clientHeight >= searchResults.scrollHeight - 80) appendResults();
+    };
     searchResults.classList.remove("hidden");
-
-    searchResults.querySelectorAll("[data-place-id]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const place = searchPlacePool().find((item) => String(item.id) === button.dataset.placeId);
-        if (!place || !Number.isFinite(place.lat) || !Number.isFinite(place.lon)) return;
-        selectPlace(place);
-      });
-    });
   }
+
+  searchResults.addEventListener("click", event => {
+    const button = event.target.closest("[data-place-id]");
+    if (!button) return;
+    const place = lastMatches.find(item => item.id === button.dataset.placeId);
+    if (place) selectPlace(place);
+  });
 
   // OpenStreetMap name search limited to the selected city: this finds places
   // that are not part of the preloaded map sample.
@@ -1506,7 +1496,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     const escaped = query.replace(/["\\\r\n]/g, " ").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const lat = Number(city.lat).toFixed(6);
     const lon = Number(city.lon).toFixed(6);
-    const body = `[out:json][timeout:15];\n(\n  nwr(around:7000,${lat},${lon})[name~"${escaped}",i];\n  nwr(around:7000,${lat},${lon})["name:ru"~"${escaped}",i];\n);\nout center tags 30;`;
+    const body = `[out:json][timeout:15];\n(\n  nwr(around:10000,${lat},${lon})[name~"${escaped}",i];\n  nwr(around:10000,${lat},${lon})["name:ru"~"${escaped}",i];\n  nwr(around:10000,${lat},${lon})["name:en"~"${escaped}",i];\n);\nout center tags 60;`;
     searchLoading = true;
     renderSearchResults(query, { loading: true });
 
@@ -1526,20 +1516,12 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
         const payload = await response.json();
         if (requestId !== searchSequence || activeCity?.id !== city.id) return;
         const center = { lat: city.lat, lon: city.lon };
-        const existingPlaces = searchPlacePool();
-        const found = normalizeOverpassPlaces(payload)
-          .map((place) => ({ ...place, distanceMeters: distanceApproxMeters(place, center) }))
-          .filter((place) => !existingPlaces.some((existing) =>
-            String(existing.id) === String(place.id)
-            || (String(existing.name || "").toLocaleLowerCase("ru-RU") === String(place.name || "").toLocaleLowerCase("ru-RU")
-              && distanceApproxMeters(existing, place) < 160)
-          ));
-        if (found.length && places.length < 600) {
-          places = places.concat(found);
-          addMarkersForPlaces();
-        }
+        const found = normalizeOverpassPlaces(payload).map(place => ({
+          ...place, distanceMeters: distanceApproxMeters(place, center)
+        }));
+        queriedPlaces = [...found, ...queriedPlaces].slice(0, 300);
         searchLoading = false;
-        renderSearchResults(searchInput.value, { loading: false });
+        updateCatalog();
         return;
       } catch (error) {
         if (requestId !== searchSequence) return;
@@ -1557,7 +1539,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     window.clearTimeout(searchTimer);
     const trimmed = String(query || "").trim();
     if (trimmed.length < 3) return;
-    if (searchMatches(trimmed).total >= 8) return;
+    if (searchMatches(trimmed).length >= 8) return;
     searchTimer = window.setTimeout(() => {
       searchCityOnOverpass(trimmed);
     }, 450);
@@ -1579,6 +1561,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
       const [language, pageId] = source.split(":");
       return [{
         id: "wiki-" + source, name, nameEn: alias, lat, lon, description,
+        distanceMeters: distanceApproxMeters({ lat, lon }, city),
         category: /музей|галерея|museum|gallery|musée/i.test(name + " " + alias) ? "museum" : "attraction",
         website: "https://" + language + ".wikipedia.org/?curid=" + pageId,
         tags: { wikipedia: source }, sourceName: "Wikipedia"
@@ -1594,7 +1577,8 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     requestSequence += 1;
     places = [];
     localPlaces = [];
-    placesSource = "local";
+    livePlaces = [];
+    queriedPlaces = [];
     clearMarkers();
     selectedThemeId = null;
     searchInput.value = "";
@@ -1609,6 +1593,7 @@ export function createCityExplorer({ onToast = () => {}, findCity = () => null }
     setViewMode("2d", { animate: false });
     positionSearch();
     document.body.classList.add("city-explorer-open");
+    updateCatalog();
     setStatus("Подключаем карту и загружаем места…");
     routeReturnButton.classList.add("hidden");
 

@@ -11,6 +11,8 @@ const COUNTRY_ALIASES_RU = {
   "United States of America": "США",
   "United States": "США",
   "United Kingdom": "Великобритания",
+  "Maldives": "Мальдивы",
+  "Seychelles": "Сейшелы",
   "Russia": "Россия",
   "Russian Federation": "Россия",
   "South Korea": "Южная Корея",
@@ -220,7 +222,15 @@ export function createCountryBoundaryOverlay({ THREE, globeGroup, camera, labelR
       // Reuse the same geometry: scaling outward is enough for the halo.
       glowLines.scale.setScalar(1.0035);
       boundaryGroup.add(glowLines);
-      addCountryLabels(data.features);
+      // Small island countries can be absent at this map resolution.
+      const features = data.features.slice();
+      for (const [name, lon, lat] of [["Maldives", 73.51, 4.18], ["Seychelles", 55.45, -4.62]]) {
+        const index = features.findIndex(f => (f.properties.ADMIN || f.properties.NAME) === name);
+        const properties = { ADMIN: name, LABEL_X: lon, LABEL_Y: lat, LABELRANK: 3 };
+        if (index < 0) features.push({ properties });
+        else features[index] = { properties };
+      }
+      addCountryLabels(features);
       loaded = true;
     } catch (error) {
       loadError = error;
