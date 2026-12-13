@@ -54,9 +54,9 @@ applyLanguage();
 startI18nObserver();
 
 // Build marker: makes it obvious in the console which version the browser opened.
-export const WAYMARK_VERSION = "1.61";
+export const WAYMARK_VERSION = "1.62";
 document.documentElement.dataset.version = WAYMARK_VERSION;
-console.info(`WAY●MARK ${WAYMARK_VERSION} — новые города и расширенный поиск мест`);
+console.info(`WAY●MARK ${WAYMARK_VERSION} — плавный переход к городу из поиска`);
 
 // Startup overlay: wait for the first rendered frame and texture loading,
 // with a short fallback so a slow texture host cannot trap the user on it.
@@ -2741,9 +2741,13 @@ let cityFocusFrame = 0;
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 function previewCity(city, { fromSearch = false } = {}) {
-  if (fromSearch || isMobileUiActive()) {
+  const mobile = isMobileUiActive();
+  if (fromSearch || mobile) {
     const zoom = Math.min(camera.position.z, 4.85);
-    focusGlobeOnPoint(city.lat, city.lon, zoom, { duration: reducedMotion.matches ? 1 : 700 });
+    const flight = mobile
+      ? { duration: reducedMotion.matches ? 1 : 700 }
+      : { duration: 850, maxFrameMs: 50 };
+    focusGlobeOnPoint(city.lat, city.lon, zoom, flight);
   } else {
     // Keep a direct desktop selection anchored even during an earlier search flight.
     cancelAnimationFrame(cityFocusFrame);
@@ -2755,7 +2759,7 @@ function previewCity(city, { fromSearch = false } = {}) {
   showCityCard(city);
 }
 
-function focusGlobeOnPoint(lat, lon, targetZoom, { duration = 800 } = {}) {
+function focusGlobeOnPoint(lat, lon, targetZoom, { duration = 800, maxFrameMs = Infinity } = {}) {
   const localDirection = cityToVector3({ lat, lon }, 1).normalize();
   const latitudeAngle = Math.atan2(
     localDirection.y,
@@ -2784,7 +2788,8 @@ function focusGlobeOnPoint(lat, lon, targetZoom, { duration = 800 } = {}) {
 
   const startZoom = camera.position.z;
   const clampedZoom = THREE.MathUtils.clamp(targetZoom, 3.25, getMaxZoomOut());
-  const startedAt = performance.now();
+  let previousFrame = performance.now();
+  let elapsed = 0;
 
   if (cityFocusFrame) cancelAnimationFrame(cityFocusFrame);
 
@@ -2797,7 +2802,10 @@ function focusGlobeOnPoint(lat, lon, targetZoom, { duration = 800 } = {}) {
   setPerformanceMode(true);
 
   const animateFocus = (now) => {
-    const progress = THREE.MathUtils.clamp((now - startedAt) / duration, 0, 1);
+    // A slow first render or a stalled tab must not skip the desktop search flight.
+    elapsed += THREE.MathUtils.clamp(now - previousFrame, 0, maxFrameMs);
+    previousFrame = Math.max(previousFrame, now);
+    const progress = Math.min(elapsed / duration, 1);
     // Smoothstep keeps both the start and the end of the flight gentle.
     const eased = progress * progress * (3 - 2 * progress);
 
